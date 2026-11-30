@@ -75,6 +75,7 @@ Open:
 - Equipment-aware routine generation
 - Optional AI routine generation with catalog validation and rules fallback
 - Focused workout logging with reps, weight, and RIR
+- Offline logging and completion for an already-started workout, with automatic sync when connectivity returns
 - Previous-performance targets and progressive-overload suggestions
 - Workout history with deletion controls
 - Four-week training calendars with routine-day scheduling, upcoming workouts, and missed-session rescheduling
@@ -84,6 +85,8 @@ Open:
 - Responsive desktop and mobile interface
 - Isolated authentication, profile, workout, progress, and AI fallback test suites
 - Frontend tests for measurement conversion, workout logging, and progress controls
+
+Offline workout mode caches the app shell and active workout in the browser, then queues set updates and completion locally until the API is reachable again. Start the workout while online first; starting a new workout offline is not supported. Offline data is stored in that browser profile, so do not clear site data before it syncs.
 
 ## Environment Variables
 

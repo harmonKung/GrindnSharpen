@@ -154,6 +154,22 @@ describe('WorkoutLogger', () => {
     expect(screen.getByText('165.35 x 10')).toBeInTheDocument();
   });
 
+  it('shows when workout changes are waiting to sync', () => {
+    render(
+      <WorkoutLogger
+        workout={workout}
+        unitPreference="kg"
+        onLogSet={vi.fn()}
+        onComplete={vi.fn()}
+        onExit={vi.fn()}
+        isOnline
+        pendingSyncCount={2}
+      />
+    );
+
+    expect(screen.getByRole('status')).toHaveTextContent('2 workout changes waiting to sync.');
+  });
+
   it('submits editable set values and exposes finish and exit actions', async () => {
     const user = userEvent.setup();
     const onLogSet = vi.fn().mockResolvedValue(undefined);
