@@ -18,6 +18,11 @@ type WorkoutLoggerProps = {
   ) => Promise<void>;
   onComplete: () => Promise<void>;
   onExit: () => void;
+  isOnline?: boolean;
+  pendingSyncCount?: number;
+  syncingOfflineWork?: boolean;
+  offlineSyncError?: string;
+  onRetrySync?: () => void;
 };
 
 function draftKey(exerciseId: string, setNumber: number) {
@@ -38,6 +43,11 @@ export function WorkoutLogger({
   onComplete,
   onExit,
   unitPreference,
+  isOnline = true,
+  pendingSyncCount = 0,
+  syncingOfflineWork = false,
+  offlineSyncError = '',
+  onRetrySync,
 }: WorkoutLoggerProps) {
   const [drafts, setDrafts] = useState<Record<string, SetDraft>>({});
   const [savingKey, setSavingKey] = useState<string | null>(null);
@@ -185,6 +195,28 @@ export function WorkoutLogger({
           <h2>{workout.name}</h2>
           <p>{loggedCount} of {prescribedCount} working sets logged</p>
           <p className="training-legend"><strong>RIR</strong> = reps in reserve, or how many reps you could still do after a set.</p>
+          {(!isOnline || pendingSyncCount > 0 || offlineSyncError) && (
+            <p className="offline-workout-status" role="status">
+              {!isOnline
+                ? 'Offline. Sets are saved on this device and will sync when you reconnect.'
+                : syncingOfflineWork
+                  ? 'Syncing saved workout changes…'
+                  : offlineSyncError
+                    ? offlineSyncError
+                  : pendingSyncCount > 0
+                    ? `${pendingSyncCount} workout change${pendingSyncCount === 1 ? '' : 's'} waiting to sync.`
+                    : ''}
+              {isOnline && offlineSyncError && onRetrySync && (
+                <button
+                  type="button"
+                  className="offline-retry-button"
+                  onClick={onRetrySync}
+                >
+                  Retry sync
+                </button>
+              )}
+            </p>
+          )}
         </div>
         <div className="workout-actions">
           <button

@@ -1,4 +1,4 @@
-import { FormEvent, KeyboardEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AuthUser,
   Profile,
@@ -25,6 +25,18 @@ import {
 import { WorkoutHistory, WorkoutLogger } from './components/WorkoutLogger';
 import { ProgressDashboard } from './components/ProgressDashboard';
 import { TrainingCalendar } from './components/TrainingCalendar';
+import {
+  CachedWorkout,
+  QueuedWorkoutSet,
+  acknowledgeWorkoutSet,
+  cacheUnitPreference,
+  cacheWorkout,
+  clearCachedWorkout,
+  queueWorkoutCompletion,
+  queueWorkoutSet,
+  readCachedWorkout,
+  readCachedUnitPreference,
+} from './offlineWorkout';
 import { UnitPreference, formatWeight, fromKilograms, toKilograms } from './units';
 
 type AuthMode = 'login' | 'register';
@@ -35,6 +47,7 @@ const mainViews: MainView[] = ['profile', 'routine', 'progress'];
 type Session = {
   accessToken: string;
   refreshToken: string;
+  userId?: string;
 };
 
 const sessionKey = 'grindnsharpen.session';
@@ -91,6 +104,49 @@ function buildProfilePayload(profile: Partial<Profile>) {
   });
 }
 
+function withLoggedSet(workout: Workout, queuedSet: QueuedWorkoutSet): Workout {
+  return {
+    ...workout,
+    exercises: workout.exercises.map((exercise) => {
+      if (exercise.id !== queuedSet.sessionExerciseId) return exercise;
+
+      const currentSet = exercise.sets.find(
+        (set) => set.setType === 'working' && set.setNumber === queuedSet.setNumber
+      );
+      const nextSet = {
+        id: currentSet?.id ?? `offline-${exercise.id}-${queuedSet.setNumber}`,
+        setNumber: queuedSet.setNumber,
+        setType: 'working' as const,
+        weightKg: queuedSet.weightKg,
+        reps: queuedSet.reps,
+        rir: queuedSet.rir,
+        rpe: null,
+        isCompleted: true,
+        completedAt: new Date().toISOString(),
+        notes: null,
+      };
+
+      return {
+        ...exercise,
+        sets: currentSet
+          ? exercise.sets.map((set) => (
+            set.id === currentSet.id ? nextSet : set
+          ))
+          : [...exercise.sets, nextSet],
+      };
+    }),
+  };
+}
+
+function isNetworkError(error: unknown) {
+  return !navigator.onLine || error instanceof TypeError;
+}
+
+function getPendingSyncCount(cached: CachedWorkout | null) {
+  if (!cached) return 0;
+  return cached.pendingSets.length + Number(cached.pendingCompletion);
+}
+
 function readSession(): Session | null {
   const raw = localStorage.getItem(sessionKey);
   if (!raw) return null;
@@ -121,18 +177,38 @@ function App() {
   const [workoutScreenOpen, setWorkoutScreenOpen] = useState(false);
   const [workoutHistory, setWorkoutHistory] = useState<WorkoutHistoryItem[]>([]);
   const [workoutLoading, setWorkoutLoading] = useState(false);
+  const [isOnline, setIsOnline] = useState(() => navigator.onLine);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [syncingOfflineWork, setSyncingOfflineWork] = useState(false);
+  const [offlineSyncError, setOfflineSyncError] = useState('');
+  const [offlineSyncRetry, setOfflineSyncRetry] = useState(0);
   const [mainView, setMainView] = useState<MainView>('profile');
   const [editingProfile, setEditingProfile] = useState(false);
   const [profileBeforeEdit, setProfileBeforeEdit] = useState<Partial<Profile> | null>(null);
   const [profileScheduleRevision, setProfileScheduleRevision] = useState(0);
+  const syncInFlight = useRef(false);
 
   const isSignedIn = !!session?.accessToken;
+
+  function readSavedWorkout(userId: string) {
+    try {
+      return readCachedWorkout(userId);
+    } catch (savedWorkoutError) {
+      const reason = savedWorkoutError instanceof Error
+        ? savedWorkoutError.message
+        : 'Saved offline workout could not be read.';
+      setOfflineSyncError(reason);
+      setError(reason);
+      return null;
+    }
+  }
 
   useEffect(() => configureAuthSession({
     getRefreshToken: () => readSession()?.refreshToken ?? null,
     onRefreshed: (tokens) => {
-      localStorage.setItem(sessionKey, JSON.stringify(tokens));
-      setSession(tokens);
+      const refreshedSession = { ...tokens, userId: readSession()?.userId };
+      localStorage.setItem(sessionKey, JSON.stringify(refreshedSession));
+      setSession(refreshedSession);
     },
     onExpired: () => {
       clearSession();
@@ -170,15 +246,46 @@ function App() {
     if (!session?.accessToken) return;
 
     async function loadSession() {
+      if (session?.userId) {
+        const cached = readSavedWorkout(session.userId);
+        setPendingSyncCount(getPendingSyncCount(cached));
+        const unitPreference = readCachedUnitPreference(session.userId);
+        if (unitPreference) {
+          setProfile((current) => ({ ...current, unitPreference }));
+        }
+        if (cached?.workout.status === 'in_progress') {
+          setActiveWorkout(cached.workout);
+          setWorkoutScreenOpen(true);
+        }
+      }
+
       try {
-        const [me, currentProfile, routineList, history] = await Promise.all([
-          getMe(session!.accessToken),
+        const me = await getMe(session!.accessToken);
+
+        setUser({ id: me.id, email: me.email, createdAt: me.createdAt });
+        if (session!.userId !== me.id) {
+          const updatedSession = { ...session!, userId: me.id };
+          localStorage.setItem(sessionKey, JSON.stringify(updatedSession));
+          setSession(updatedSession);
+        }
+
+        const cached = readSavedWorkout(me.id);
+        setPendingSyncCount(getPendingSyncCount(cached));
+        const cachedUnitPreference = readCachedUnitPreference(me.id);
+        if (cachedUnitPreference) {
+          setProfile((current) => ({ ...current, unitPreference: cachedUnitPreference }));
+        }
+        if (cached?.workout.status === 'in_progress') {
+          setActiveWorkout(cached.workout);
+          setWorkoutScreenOpen(true);
+        }
+
+        const [currentProfile, routineList, history] = await Promise.all([
           getProfile(session!.accessToken),
           listRoutines(session!.accessToken),
           listWorkoutHistory(session!.accessToken),
         ]);
-
-        setUser({ id: me.id, email: me.email, createdAt: me.createdAt });
+        cacheUnitPreference(me.id, currentProfile.unitPreference ?? 'kg');
         setProfile({
           ...defaultProfile,
           ...currentProfile,
@@ -198,9 +305,19 @@ function App() {
         setWorkoutHistory(history.workouts);
         const inProgress = history.workouts.find((workout) => workout.status === 'in_progress');
         if (inProgress) {
-          const currentWorkout = await getWorkout(session!.accessToken, inProgress.id);
-          setActiveWorkout(currentWorkout.workout);
-          setWorkoutScreenOpen(false);
+          if (cached?.workout.id === inProgress.id) {
+            if (cached.workout.status === 'in_progress') {
+              setActiveWorkout(cached.workout);
+              setWorkoutScreenOpen(!!cached.pendingSets.length || !navigator.onLine);
+            }
+          } else {
+            const currentWorkout = await getWorkout(session!.accessToken, inProgress.id);
+            setActiveWorkout(currentWorkout.workout);
+            cacheWorkout(me.id, currentWorkout.workout);
+            setWorkoutScreenOpen(false);
+          }
+        } else if (!cached || cached.workout.status !== 'in_progress') {
+          setActiveWorkout(null);
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Could not load your session');
@@ -209,6 +326,19 @@ function App() {
 
     loadSession();
   }, [session]);
+
+  useEffect(() => {
+    function updateOnlineStatus() {
+      setIsOnline(navigator.onLine);
+    }
+
+    window.addEventListener('online', updateOnlineStatus);
+    window.addEventListener('offline', updateOnlineStatus);
+    return () => {
+      window.removeEventListener('online', updateOnlineStatus);
+      window.removeEventListener('offline', updateOnlineStatus);
+    };
+  }, []);
 
   async function handleAuth(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -224,6 +354,7 @@ function App() {
       const nextSession = {
         accessToken: response.accessToken,
         refreshToken: response.refreshToken,
+        userId: response.user.id,
       };
 
       localStorage.setItem(sessionKey, JSON.stringify(nextSession));
@@ -249,6 +380,9 @@ function App() {
     try {
       const payload = buildProfilePayload(profile);
       const response = await updateProfile(session.accessToken, payload);
+      if (user?.id && response.profile.unitPreference) {
+        cacheUnitPreference(user.id, response.profile.unitPreference);
+      }
       const scheduleChanged = previousDaysPerWeek !== response.profile.daysPerWeek;
       setProfile({ ...profile, ...response.profile });
       setEditingProfile(false);
@@ -285,6 +419,9 @@ function App() {
 
     try {
       const profileResponse = await updateProfile(session.accessToken, buildProfilePayload(profile));
+      if (user?.id && profileResponse.profile.unitPreference) {
+        cacheUnitPreference(user.id, profileResponse.profile.unitPreference);
+      }
       if (profile.daysPerWeek !== profileResponse.profile.daysPerWeek) {
         setProfileScheduleRevision((revision) => revision + 1);
       }
@@ -308,6 +445,11 @@ function App() {
 
   async function handleStartWorkout(routineDayId: string) {
     if (!session?.accessToken) return;
+    const userId = session.userId ?? user?.id;
+    if (!userId) {
+      setError('Your account is not ready to start a workout.');
+      return;
+    }
 
     setWorkoutLoading(true);
     setError('');
@@ -315,6 +457,8 @@ function App() {
 
     try {
       const response = await startWorkout(session.accessToken, routineDayId);
+      cacheWorkout(userId, response.workout);
+      setPendingSyncCount(0);
       setActiveWorkout(response.workout);
       setWorkoutScreenOpen(true);
       await refreshWorkoutHistory(session.accessToken);
@@ -333,19 +477,55 @@ function App() {
   ) {
     if (!session?.accessToken || !activeWorkout) return;
 
+    const userId = session.userId ?? user?.id;
+    if (!userId) throw new Error('Your account is not ready to save this workout.');
+    const accountId = userId;
+    const workoutToUpdate = activeWorkout;
+
     setError('');
+    const queuedSet: QueuedWorkoutSet = {
+      sessionExerciseId,
+      setNumber,
+      weightKg: toKilograms(draft.weightKg, profile.unitPreference ?? 'kg'),
+      reps: Number(draft.reps),
+      rir: draft.rir === '' ? null : Number(draft.rir),
+    };
+
+    function saveLocally() {
+      const updatedWorkout = withLoggedSet(workoutToUpdate, queuedSet);
+      queueWorkoutSet(accountId, updatedWorkout, queuedSet);
+      setActiveWorkout(updatedWorkout);
+      setPendingSyncCount(getPendingSyncCount(readCachedWorkout(accountId)));
+      setMessage('Set saved on this device. It will sync when you are back online.');
+    }
+
+    const cachedBeforeSave = readCachedWorkout(accountId);
+    if (
+      !navigator.onLine
+      || syncInFlight.current
+      || (cachedBeforeSave?.pendingSets.length ?? 0) > 0
+    ) {
+      saveLocally();
+      return;
+    }
+
     try {
       await logWorkoutSet(session.accessToken, activeWorkout.id, {
         sessionExerciseId,
         setNumber,
-        weightKg: toKilograms(draft.weightKg, profile.unitPreference ?? 'kg'),
-        reps: Number(draft.reps),
-        rir: draft.rir === '' ? null : Number(draft.rir),
+        weightKg: queuedSet.weightKg,
+        reps: queuedSet.reps,
+        rir: queuedSet.rir,
       });
       const refreshed = await getWorkout(session.accessToken, activeWorkout.id);
       setActiveWorkout(refreshed.workout);
+      cacheWorkout(accountId, refreshed.workout);
       setMessage('Set logged.');
     } catch (err) {
+      if (isNetworkError(err)) {
+        saveLocally();
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Could not log set');
       throw err;
     }
@@ -354,18 +534,133 @@ function App() {
   async function handleCompleteWorkout() {
     if (!session?.accessToken || !activeWorkout) return;
 
+    const userId = session.userId ?? user?.id;
+    if (!userId) throw new Error('Your account is not ready to save this workout.');
+
     setError('');
+    const existingCache = readCachedWorkout(userId);
+    const completeLocally = () => {
+      const completedLocally = {
+        ...activeWorkout,
+        status: 'completed' as const,
+        completedAt: new Date().toISOString(),
+      };
+      queueWorkoutCompletion(userId, completedLocally);
+      setPendingSyncCount(getPendingSyncCount(readCachedWorkout(userId)));
+      setActiveWorkout(null);
+      setWorkoutScreenOpen(false);
+      setMessage('Workout saved on this device. It will sync when you are back online.');
+    };
+
+    if (
+      !navigator.onLine
+      || syncInFlight.current
+      || (existingCache?.pendingSets.length ?? 0) > 0
+    ) {
+      completeLocally();
+      return;
+    }
+
     try {
       await completeWorkout(session.accessToken, activeWorkout.id);
+      clearCachedWorkout(userId);
       setActiveWorkout(null);
       setWorkoutScreenOpen(false);
       await refreshWorkoutHistory(session.accessToken);
       setMessage('Workout completed.');
     } catch (err) {
+      if (isNetworkError(err)) {
+        completeLocally();
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Could not complete workout');
       throw err;
     }
   }
+
+  useEffect(() => {
+    const userId = session?.userId;
+    const accessToken = session?.accessToken;
+    if (!isOnline || !userId || !accessToken || syncInFlight.current) return;
+
+    void syncOfflineWorkout(userId, accessToken);
+
+    async function syncOfflineWorkout(accountId: string, token: string) {
+      if (syncInFlight.current) return;
+
+      let cached: CachedWorkout | null;
+      try {
+        cached = readCachedWorkout(accountId);
+      } catch (error) {
+        setOfflineSyncError(error instanceof Error ? error.message : 'Saved offline workout could not be read.');
+        return;
+      }
+      setPendingSyncCount(getPendingSyncCount(cached));
+      if (!cached || getPendingSyncCount(cached) === 0) return;
+
+      syncInFlight.current = true;
+      setSyncingOfflineWork(true);
+      setOfflineSyncError('');
+      let syncFailed = false;
+
+      try {
+        while (true) {
+          cached = readCachedWorkout(accountId);
+          const queuedSet = cached?.pendingSets[0];
+          if (!cached || !queuedSet) break;
+
+          await logWorkoutSet(token, cached.workout.id, queuedSet);
+          const next = acknowledgeWorkoutSet(accountId, queuedSet);
+          setPendingSyncCount(getPendingSyncCount(next));
+        }
+
+        cached = readCachedWorkout(accountId);
+        if (!cached) return;
+
+        if (cached.pendingCompletion) {
+          try {
+            await completeWorkout(token, cached.workout.id);
+          } catch (error) {
+            const current = await getWorkout(token, cached.workout.id);
+            if (current.workout.status !== 'completed') throw error;
+          }
+          clearCachedWorkout(accountId);
+          setPendingSyncCount(0);
+          setActiveWorkout((current) => (
+            current?.id === cached?.workout.id ? null : current
+          ));
+          setWorkoutScreenOpen(false);
+          try {
+            await refreshWorkoutHistory(token);
+          } catch (error) {
+            setError(error instanceof Error ? error.message : 'Workout synced, but history could not be refreshed.');
+          }
+        } else {
+          const refreshed = await getWorkout(token, cached.workout.id);
+          const latest = readCachedWorkout(accountId);
+          if (!latest?.pendingCompletion) {
+            cacheWorkout(accountId, refreshed.workout);
+          }
+          setPendingSyncCount(getPendingSyncCount(latest));
+          setActiveWorkout((current) => (
+            current?.id === refreshed.workout.id
+              ? latest?.pendingCompletion ? latest.workout : refreshed.workout
+              : current
+          ));
+        }
+      } catch (error) {
+        syncFailed = true;
+        setOfflineSyncError(error instanceof Error ? error.message : 'Could not sync offline workout changes.');
+      } finally {
+        syncInFlight.current = false;
+        setSyncingOfflineWork(false);
+        if (!syncFailed && pendingSyncCount > 0) {
+          setOfflineSyncRetry((retry) => retry + 1);
+        }
+      }
+    }
+
+  }, [isOnline, offlineSyncRetry, pendingSyncCount, session?.accessToken, session?.userId]);
 
   async function handleDeleteWorkout(workoutId: string) {
     if (!session?.accessToken) return;
@@ -395,6 +690,8 @@ function App() {
     setActiveWorkout(null);
     setWorkoutScreenOpen(false);
     setWorkoutHistory([]);
+    setPendingSyncCount(0);
+    setOfflineSyncError('');
     setMainView('profile');
     setEditingProfile(false);
     setProfileBeforeEdit(null);
@@ -514,6 +811,14 @@ function App() {
             onLogSet={handleLogSet}
             onComplete={handleCompleteWorkout}
             onExit={() => setWorkoutScreenOpen(false)}
+            isOnline={isOnline}
+            pendingSyncCount={pendingSyncCount}
+            syncingOfflineWork={syncingOfflineWork}
+            offlineSyncError={offlineSyncError}
+            onRetrySync={() => {
+              setOfflineSyncError('');
+              setOfflineSyncRetry((retry) => retry + 1);
+            }}
           />
         </section>
       ) : (
@@ -524,6 +829,31 @@ function App() {
               <p>{user?.email}</p>
             </div>
             <Feedback message={message} error={error} />
+            {(!isOnline || pendingSyncCount > 0 || offlineSyncError) && (
+              <p className="offline-workout-status" role="status">
+                {!isOnline
+                  ? 'Offline. Saved workout changes will sync when you reconnect.'
+                  : syncingOfflineWork
+                    ? 'Syncing saved workout changes…'
+                    : offlineSyncError
+                      ? offlineSyncError
+                    : pendingSyncCount > 0
+                      ? `${pendingSyncCount} workout change${pendingSyncCount === 1 ? '' : 's'} waiting to sync.`
+                      : ''}
+                {isOnline && offlineSyncError && (
+                  <button
+                    type="button"
+                    className="offline-retry-button"
+                    onClick={() => {
+                      setOfflineSyncError('');
+                      setOfflineSyncRetry((retry) => retry + 1);
+                    }}
+                  >
+                    Retry sync
+                  </button>
+                )}
+              </p>
+            )}
             <button className="ghost-button" type="button" onClick={handleLogout}>
               Log out
             </button>
