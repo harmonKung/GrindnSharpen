@@ -46,6 +46,18 @@ describe('authentication API', () => {
     databaseMocks.getClient.mockReset();
   });
 
+  it('allows more than ten login attempts within the rate-limit window', async () => {
+    databaseMocks.query.mockImplementation(() => result());
+
+    for (let attempt = 0; attempt < 11; attempt += 1) {
+      const response = await request(app)
+        .post('/api/auth/login')
+        .send({ email, password: 'Password123' });
+
+      expect(response.status).toBe(401);
+    }
+  });
+
   it('rejects an invalid registration payload before querying the database', async () => {
     const response = await request(app)
       .post('/api/auth/register')
