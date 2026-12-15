@@ -6,10 +6,19 @@ import { authenticate } from '../middleware/auth';
 
 const router = Router();
 
-// Rate limiting for auth endpoints
-const authLimiter = rateLimit({
+// Registration stays stricter; login has a separate allowance so registration
+// attempts do not consume a user's login attempts.
+const registrationLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 10,
+  message: { error: 'Too many attempts, please try again later' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
   message: { error: 'Too many attempts, please try again later' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -18,7 +27,7 @@ const authLimiter = rateLimit({
 // POST /api/auth/register
 router.post(
   '/register',
-  authLimiter,
+  registrationLimiter,
   [
     body('email').isEmail().normalizeEmail().withMessage('Valid email required'),
     body('password')
@@ -33,7 +42,7 @@ router.post(
 // POST /api/auth/login
 router.post(
   '/login',
-  authLimiter,
+  loginLimiter,
   [
     body('email').isEmail().normalizeEmail().withMessage('Valid email required'),
     body('password').notEmpty().withMessage('Password required'),
