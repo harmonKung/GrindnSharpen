@@ -84,6 +84,11 @@ export function TrainingCalendar({
   onStartWorkout,
 }: Props) {
   const [workouts, setWorkouts] = useState<ScheduledWorkout[]>([]);
+  const [visibleMonth, setVisibleMonth] = useState(() => {
+    const today = new Date();
+    return new Date(today.getFullYear(), today.getMonth(), 1);
+  });
+  const [selectedWorkoutId, setSelectedWorkoutId] = useState<string | null>(null);
   const [selectedWeekdays, setSelectedWeekdays] = useState<number[]>([]);
   const [moveDates, setMoveDates] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
@@ -94,6 +99,7 @@ export function TrainingCalendar({
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const lastScheduleRevision = useRef(scheduleRevision);
+  const initialMonthSet = useRef(false);
   const scheduleDaysPerWeek = profileDaysPerWeek ?? routine?.daysPerWeek ?? 0;
   const currentScheduleWeekdays = scheduledWeekdays(workouts);
   const hasUpcomingSchedule = currentScheduleWeekdays.length > 0;
@@ -102,6 +108,19 @@ export function TrainingCalendar({
   async function refreshCalendar() {
     const response = await getTrainingCalendar(accessToken);
     setWorkouts(response.workouts);
+  }
+
+  function setCalendarWorkouts(nextWorkouts: ScheduledWorkout[]) {
+    setWorkouts(nextWorkouts);
+    if (initialMonthSet.current) return;
+    initialMonthSet.current = true;
+    const firstUpcoming = nextWorkouts
+      .filter((workout) => workout.status === 'scheduled')
+      .sort((a, b) => a.scheduledDate.localeCompare(b.scheduledDate))[0];
+    if (firstUpcoming) {
+      const [year, month] = firstUpcoming.scheduledDate.slice(0, 10).split('-').map(Number);
+      setVisibleMonth(new Date(year, month - 1, 1));
+    }
   }
 
   useEffect(() => {
@@ -136,15 +155,26 @@ export function TrainingCalendar({
   useEffect(() => {
     setLoading(true);
     setCalendarLoaded(false);
+    setSelectedWorkoutId(null);
+    initialMonthSet.current = false;
     setError('');
     getTrainingCalendar(accessToken)
-      .then((response) => setWorkouts(response.workouts))
+      .then((response) => setCalendarWorkouts(response.workouts))
       .catch((err) => setError(err instanceof Error ? err.message : 'Could not load training calendar'))
       .finally(() => {
         setLoading(false);
         setCalendarLoaded(true);
       });
   }, [accessToken]);
+
+  useEffect(() => {
+    if (!selectedWorkoutId) return;
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === 'Escape') setSelectedWorkoutId(null);
+    }
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [selectedWorkoutId]);
 
   async function saveSchedule() {
     if (!routine) return;
@@ -192,6 +222,34 @@ export function TrainingCalendar({
 
   const missedWorkouts = workouts.filter((workout) => workout.status === 'missed');
   const upcomingWorkouts = workouts.filter((workout) => workout.status === 'scheduled');
+  const selectedWorkout = workouts.find((workout) => workout.id === selectedWorkoutId) ?? null;
+  const selectedRoutineDay = selectedWorkout
+    ? routine?.days.find((day) => day.id === selectedWorkout.routineDayId)
+    : undefined;
+  const monthStart = new Date(visibleMonth.getFullYear(), visibleMonth.getMonth(), 1);
+  const calendarStart = new Date(monthStart);
+  calendarStart.setDate(1 - monthStart.getDay());
+  const calendarDates = Array.from({ length: 42 }, (_, index) => {
+    const date = new Date(calendarStart);
+    date.setDate(calendarStart.getDate() + index);
+    return date;
+  });
+  const workoutsByDate = new Map<string, ScheduledWorkout[]>();
+  for (const workout of upcomingWorkouts) {
+    const date = workout.scheduledDate.slice(0, 10);
+    workoutsByDate.set(date, [...(workoutsByDate.get(date) ?? []), workout]);
+  }
+  const selectedMoveDate = selectedWorkout
+    ? moveDates[selectedWorkout.id] ?? tomorrowDate()
+    : '';
+
+  function changeMonth(offset: number) {
+    setVisibleMonth((current) => new Date(current.getFullYear(), current.getMonth() + offset, 1));
+  }
+
+  function shortWorkoutLabel(name: string) {
+    return name.replace(/\s+/g, '');
+  }
 
   return (
     <section className="training-calendar" aria-labelledby="training-calendar-title">
@@ -254,47 +312,63 @@ export function TrainingCalendar({
         <p className="calendar-empty">Generate a routine to schedule your training days.</p>
       )}
 
-      <div className="calendar-workout-groups">
-        <section aria-labelledby="calendar-upcoming-title">
-          <div className="calendar-list-heading">
+      <section className="calendar-month" aria-labelledby="calendar-upcoming-title">
+        <div className="calendar-list-heading">
+          <div>
             <h3 id="calendar-upcoming-title">Upcoming workouts</h3>
-            <span>{upcomingWorkouts.length}</span>
+            <p>{upcomingWorkouts.length} scheduled</p>
           </div>
-          {upcomingWorkouts.length ? (
-            <ul className="calendar-workout-list">
-              {upcomingWorkouts.map((workout) => (
-                <li key={workout.id} className="calendar-workout">
-                  <div className="calendar-workout-date">
-                    <strong>{formatScheduledDate(workout.scheduledDate)}</strong>
-                    <span>{workout.routineDayName} · {workout.routineName}</span>
-                  </div>
-                  <div className="calendar-workout-actions">
-                    <label className="visually-hidden" htmlFor={`move-date-${workout.id}`}>New date for {workout.routineDayName}</label>
-                    <input
-                      id={`move-date-${workout.id}`}
-                      type="date"
-                      min={localDateString(new Date())}
-                      value={moveDates[workout.id] ?? tomorrowDate()}
-                      onChange={(event) => setMoveDates((current) => ({ ...current, [workout.id]: event.target.value }))}
-                    />
-                    <button
-                      type="button"
-                      className="calendar-move-button"
-                      disabled={movingId === workout.id || !(moveDates[workout.id] ?? tomorrowDate())}
-                      onClick={() => moveWorkout(workout)}
-                    >
-                      {movingId === workout.id ? 'Moving...' : 'Move'}
-                    </button>
-                    <button type="button" className="secondary-button" onClick={() => onStartWorkout(workout.routineDayId)}>
-                      Start workout
-                    </button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          ) : <p className="calendar-empty">No upcoming workouts scheduled.</p>}
-        </section>
+          <div className="calendar-month-controls" aria-label="Calendar navigation">
+            <button type="button" className="calendar-month-button" aria-label="Previous month" onClick={() => changeMonth(-1)}>‹</button>
+            <strong aria-live="polite">
+              {visibleMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
+            </strong>
+            <button type="button" className="calendar-month-button" aria-label="Next month" onClick={() => changeMonth(1)}>›</button>
+            <button
+              type="button"
+              className="calendar-today-button"
+              onClick={() => {
+                const today = new Date();
+                setVisibleMonth(new Date(today.getFullYear(), today.getMonth(), 1));
+              }}
+            >
+              Today
+            </button>
+          </div>
+        </div>
+        <div className="calendar-grid" role="group" aria-label="Upcoming workout calendar">
+          {weekdays.map((weekday) => (
+            <div className="calendar-weekday" key={weekday.value}>{weekday.shortName}</div>
+          ))}
+          {calendarDates.map((date) => {
+            const dateKey = localDateString(date);
+            const dayWorkouts = workoutsByDate.get(dateKey) ?? [];
+            const isCurrentMonth = date.getMonth() === visibleMonth.getMonth();
+            return (
+              <div
+                className={`calendar-day${isCurrentMonth ? '' : ' outside-month'}${dateKey === localDateString(new Date()) ? ' today' : ''}`}
+                key={dateKey}
+              >
+                <span className="calendar-day-number">{date.getDate()}</span>
+                {dayWorkouts.map((workout) => (
+                  <button
+                    type="button"
+                    className="calendar-workout-chip"
+                    key={workout.id}
+                    aria-label={`Open ${workout.routineDayName} workout on ${dateKey}`}
+                    onClick={() => setSelectedWorkoutId(workout.id)}
+                  >
+                    {shortWorkoutLabel(workout.routineDayName)}
+                  </button>
+                ))}
+              </div>
+            );
+          })}
+        </div>
+        {!upcomingWorkouts.length && <p className="calendar-empty">No upcoming workouts scheduled.</p>}
+      </section>
 
+      <div className="calendar-workout-groups">
         <section aria-labelledby="calendar-missed-title">
           <div className="calendar-list-heading">
             <h3 id="calendar-missed-title">Missed sessions</h3>
@@ -340,6 +414,80 @@ export function TrainingCalendar({
         <p className={error ? 'calendar-feedback error' : 'calendar-feedback'} role={error ? 'alert' : 'status'}>
           {error || message}
         </p>
+      )}
+      {selectedWorkout && (
+        <div className="calendar-dialog-backdrop" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setSelectedWorkoutId(null);
+        }}>
+          <section
+            className="calendar-workout-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="calendar-workout-dialog-title"
+          >
+            <div className="calendar-workout-dialog-heading">
+              <div>
+                <p className="section-label">{formatScheduledDate(selectedWorkout.scheduledDate)}</p>
+                <h3 id="calendar-workout-dialog-title">{selectedWorkout.routineDayName}</h3>
+                <p>{selectedWorkout.routineName}</p>
+              </div>
+              <button
+                type="button"
+                className="calendar-month-button"
+                aria-label="Close workout details"
+                onClick={() => setSelectedWorkoutId(null)}
+              >
+                ×
+              </button>
+            </div>
+            {selectedRoutineDay ? (
+              <>
+                {selectedRoutineDay.focus.length > 0 && (
+                  <p className="calendar-workout-focus">Focus: {selectedRoutineDay.focus.join(', ')}</p>
+                )}
+                <h4>Workout plan</h4>
+                <ul className="calendar-exercise-list">
+                  {selectedRoutineDay.exercises.map((exercise) => (
+                    <li key={exercise.id}>
+                      <strong>{exercise.name}</strong>
+                      <span>{exercise.sets} sets · {exercise.repMin}–{exercise.repMax} reps</span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <p className="calendar-empty">Exercise details are not available for this workout.</p>
+            )}
+            <div className="calendar-dialog-actions">
+              <label htmlFor={`dialog-move-date-${selectedWorkout.id}`}>Reschedule</label>
+              <input
+                id={`dialog-move-date-${selectedWorkout.id}`}
+                type="date"
+                min={localDateString(new Date())}
+                value={selectedMoveDate}
+                onChange={(event) => setMoveDates((current) => ({ ...current, [selectedWorkout.id]: event.target.value }))}
+              />
+              <button
+                type="button"
+                className="calendar-move-button"
+                disabled={movingId === selectedWorkout.id || !selectedMoveDate}
+                onClick={() => moveWorkout(selectedWorkout)}
+              >
+                {movingId === selectedWorkout.id ? 'Moving...' : 'Move'}
+              </button>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => {
+                  setSelectedWorkoutId(null);
+                  onStartWorkout(selectedWorkout.routineDayId);
+                }}
+              >
+                Start workout
+              </button>
+            </div>
+          </section>
+        </div>
       )}
     </section>
   );
