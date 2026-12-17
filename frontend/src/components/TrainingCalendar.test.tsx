@@ -22,7 +22,34 @@ const routine: Routine = {
   status: 'active',
   generationSource: 'rules',
   createdAt: '2026-06-01T12:00:00.000Z',
-  days: [],
+  days: [
+    {
+      id: 'day-1',
+      dayNumber: 1,
+      name: 'Upper body',
+      focus: ['Chest', 'Back'],
+      exercises: [
+        {
+          id: 'exercise-1',
+          name: 'Bench press',
+          primaryMuscle: 'Chest',
+          order: 1,
+          sets: 3,
+          repMin: 8,
+          repMax: 12,
+          targetRir: 2,
+          restSeconds: 90,
+        },
+      ],
+    },
+    {
+      id: 'day-2',
+      dayNumber: 2,
+      name: 'Lower body',
+      focus: ['Legs'],
+      exercises: [],
+    },
+  ],
 };
 
 const workouts: ScheduledWorkout[] = [
@@ -72,7 +99,7 @@ describe('TrainingCalendar', () => {
       />
     );
 
-    await screen.findByText('Upper body · Strength plan');
+    await screen.findByRole('button', { name: 'Open Upper body workout on 2026-07-01' });
     await user.click(screen.getByRole('button', { name: 'Edit schedule' }));
     await user.click(screen.getByRole('checkbox', { name: 'Mon' }));
     await user.click(screen.getByRole('checkbox', { name: 'Sun' }));
@@ -118,7 +145,7 @@ describe('TrainingCalendar', () => {
       onStartWorkout: vi.fn(),
     };
     const { rerender } = render(<TrainingCalendar {...props} />);
-    await screen.findByText('Upper body · Strength plan');
+    await screen.findByRole('button', { name: 'Open Upper body workout on 2026-07-01' });
 
     rerender(<TrainingCalendar {...props} profileDaysPerWeek={7} scheduleRevision={1} />);
 
@@ -152,7 +179,36 @@ describe('TrainingCalendar', () => {
       'scheduled-2',
       '2026-07-04'
     ));
-    await user.click(screen.getAllByRole('button', { name: 'Start workout' })[0]);
+    await user.click(screen.getByRole('button', { name: 'Open Upper body workout on 2026-07-01' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Bench press');
+    await user.click(screen.getByRole('button', { name: 'Start workout' }));
     expect(onStartWorkout).toHaveBeenCalledWith('day-1');
+  });
+
+  it('shows workout details when a calendar session is selected', async () => {
+    const user = userEvent.setup();
+    render(
+      <TrainingCalendar
+        accessToken="token"
+        routine={routine}
+        onStartWorkout={vi.fn()}
+      />
+    );
+
+    const calendarWorkout = await screen.findByRole('button', { name: 'Open Upper body workout on 2026-07-01' });
+    expect(calendarWorkout).toHaveTextContent('Upperbody');
+    await user.click(calendarWorkout);
+
+    const details = screen.getByRole('dialog');
+    expect(details).toHaveTextContent('Wednesday, Jul 1');
+    expect(details).toHaveTextContent('Focus: Chest, Back');
+    expect(details).toHaveTextContent('Bench press');
+    expect(details).toHaveTextContent('3 sets · 8–12 reps');
+    await user.click(screen.getByRole('button', { name: 'Close workout details' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    await user.click(calendarWorkout);
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });
