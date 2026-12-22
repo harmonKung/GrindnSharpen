@@ -170,6 +170,7 @@ function App() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [loginLoading, setLoginLoading] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [routine, setRoutine] = useState<Routine | null>(null);
   const [activeDayIndex, setActiveDayIndex] = useState(0);
@@ -321,6 +322,8 @@ function App() {
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Could not load your session');
+      } finally {
+        setLoginLoading(false);
       }
     }
 
@@ -360,6 +363,7 @@ function App() {
       localStorage.setItem(sessionKey, JSON.stringify(nextSession));
       setSession(nextSession);
       setUser(response.user);
+      setLoginLoading(true);
       setMessage(mode === 'login' ? 'Signed in.' : 'Account created.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed');
@@ -726,6 +730,7 @@ function App() {
 
   return (
     <main className={`app-shell${isSignedIn ? ' app-shell-signed-in' : ''}`}>
+      {loginLoading && <ForgeLoadingScreen />}
       <a className="skip-link" href="#main-content">Skip to main content</a>
       <section className="brand-panel">
         <div>
@@ -1094,6 +1099,56 @@ function App() {
         </section>
       )}
     </main>
+  );
+}
+
+function ForgeLoadingScreen() {
+  return (
+    <div className="forge-loader" role="status" aria-live="polite" aria-label="Loading your forge">
+      <div className="forge-loader-card">
+        <p className="forge-loader-kicker">GrindnSharpen</p>
+        <div className="forge-loader-scenes" aria-hidden="true">
+          <svg className="forge-loader-scene forge-scene hammer-scene" viewBox="0 0 320 220">
+            <path className="scene-table" d="M28 176h264v18H28z" />
+            <path className="anvil" d="M91 151h138l-18 25H112zM112 176h99v13H112zM88 189h146v8H88z" />
+            <path className="hot-metal" d="M130 143h60l8 10H122z" />
+            <g className="hammer">
+              <path className="hammer-handle" d="M174 50l12 7-54 87-12-7z" />
+              <path className="hammer-head" d="M151 24h72l8 18-63 25-25-22z" />
+            </g>
+            <path className="impact-spark" d="M132 137l-17-17m25 14l-3-24m15 24l12-21m1 29l22-13" />
+          </svg>
+
+          <svg className="forge-loader-scene forge-scene metal-scene" viewBox="0 0 320 220">
+            <path className="forge-mouth" d="M46 57h228v132H46z" />
+            <path className="forge-opening" d="M76 88h168v101H76z" />
+            <path className="forge-coal" d="M76 171h168v18H76z" />
+            <g className="flames">
+              <path d="M105 171c-18-25 16-35 1-61 27 13 13 31 34 43 2-30 31-29 27-62 25 27 5 48 29 80z" />
+              <path d="M129 171c-8-18 10-20 8-38 17 14 4 24 19 38z" />
+            </g>
+            <g className="forge-metal">
+              <path d="M18 105h98l18 18H37z" />
+              <path d="M37 105h79l18 18H55z" />
+            </g>
+          </svg>
+
+          <svg className="forge-loader-scene forge-scene quench-scene" viewBox="0 0 320 220">
+            <path className="water" d="M28 133h264v68H28z" />
+            <path className="water-line" d="M28 133c30-10 56 10 87 0s58 10 89 0 60 10 88 0" />
+            <g className="blade">
+              <path d="M160 18l25 92-25 30-25-30z" />
+              <path d="M160 18l25 92-25 12z" />
+            </g>
+            <g className="steam">
+              <path d="M105 128c-20-19 18-26-2-46m91 46c20-19-18-26 2-46" />
+            </g>
+          </svg>
+        </div>
+        <p className="forge-loader-title">Tempering your workspace</p>
+        <div className="forge-loader-dots"><span /><span /><span /></div>
+      </div>
+    </div>
   );
 }
 
